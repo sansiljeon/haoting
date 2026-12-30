@@ -1,10 +1,10 @@
-import { googleFetch, isGoogleConfigured, requireInternalToken } from "../lib/google-auth.js";
-import { requireFirebaseAuth } from "../lib/firebase-auth.js";
+import { googleFetch, isGoogleConfigured, requireInternalToken } from "../_lib/google-auth.js";
+import { requireFirebaseAuth } from "../_lib/firebase-auth.js";
 import {
   defaultCalendarId,
   listConfiguredCalendars,
   buildEmailToInstructorMap,
-} from "../lib/calendar-config.js";
+} from "../_lib/calendar-config.js";
 
 const MAX_PAGES = 5; // guards against a runaway loop; a small tutoring calendar never needs this many
 

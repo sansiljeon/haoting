@@ -46,7 +46,7 @@ function stubGoogleCerts(publicKeyPem) {
   );
 }
 
-describe("api/lib/firebase-auth", () => {
+describe("api/_lib/firebase-auth", () => {
   let keyPair;
 
   beforeEach(() => {
@@ -82,12 +82,12 @@ describe("api/lib/firebase-auth", () => {
   describe("isFirebaseAuthConfigured", () => {
     it("returns false when FIREBASE_PROJECT_ID isn't set", async () => {
       delete process.env.FIREBASE_PROJECT_ID;
-      const { isFirebaseAuthConfigured } = await import("../../api/lib/firebase-auth.js");
+      const { isFirebaseAuthConfigured } = await import("../../api/_lib/firebase-auth.js");
       expect(isFirebaseAuthConfigured()).toBe(false);
     });
 
     it("returns true once FIREBASE_PROJECT_ID is set", async () => {
-      const { isFirebaseAuthConfigured } = await import("../../api/lib/firebase-auth.js");
+      const { isFirebaseAuthConfigured } = await import("../../api/_lib/firebase-auth.js");
       expect(isFirebaseAuthConfigured()).toBe(true);
     });
   });
@@ -95,7 +95,7 @@ describe("api/lib/firebase-auth", () => {
   describe("requireFirebaseAuth", () => {
     it("fails closed with 500 when FIREBASE_PROJECT_ID isn't configured (never silently allows the request)", async () => {
       delete process.env.FIREBASE_PROJECT_ID;
-      const { requireFirebaseAuth } = await import("../../api/lib/firebase-auth.js");
+      const { requireFirebaseAuth } = await import("../../api/_lib/firebase-auth.js");
       const res = makeRes();
       const result = await requireFirebaseAuth({ headers: {} }, res);
       expect(result).toBe(false);
@@ -103,7 +103,7 @@ describe("api/lib/firebase-auth", () => {
     });
 
     it("returns 401 when there's no Authorization header", async () => {
-      const { requireFirebaseAuth } = await import("../../api/lib/firebase-auth.js");
+      const { requireFirebaseAuth } = await import("../../api/_lib/firebase-auth.js");
       const res = makeRes();
       const result = await requireFirebaseAuth({ headers: {} }, res);
       expect(result).toBe(false);
@@ -111,7 +111,7 @@ describe("api/lib/firebase-auth", () => {
     });
 
     it("returns 401 when the Authorization header isn't a Bearer token", async () => {
-      const { requireFirebaseAuth } = await import("../../api/lib/firebase-auth.js");
+      const { requireFirebaseAuth } = await import("../../api/_lib/firebase-auth.js");
       const res = makeRes();
       const result = await requireFirebaseAuth({ headers: { authorization: "Basic abc123" } }, res);
       expect(result).toBe(false);
@@ -119,7 +119,7 @@ describe("api/lib/firebase-auth", () => {
     });
 
     it("returns 401 for a malformed token (not three dot-separated segments)", async () => {
-      const { requireFirebaseAuth } = await import("../../api/lib/firebase-auth.js");
+      const { requireFirebaseAuth } = await import("../../api/_lib/firebase-auth.js");
       const res = makeRes();
       const result = await requireFirebaseAuth({ headers: { authorization: "Bearer not-a-jwt" } }, res);
       expect(result).toBe(false);
@@ -130,7 +130,7 @@ describe("api/lib/firebase-auth", () => {
     it("returns 401 when the signature doesn't match the cert on file", async () => {
       const otherKeyPair = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
       stubGoogleCerts(otherKeyPair.publicKey.export({ type: "spki", format: "pem" }));
-      const { requireFirebaseAuth } = await import("../../api/lib/firebase-auth.js");
+      const { requireFirebaseAuth } = await import("../../api/_lib/firebase-auth.js");
       const res = makeRes();
       const token = makeValidToken();
       const result = await requireFirebaseAuth({ headers: { authorization: `Bearer ${token}` } }, res);
@@ -140,7 +140,7 @@ describe("api/lib/firebase-auth", () => {
 
     it("returns 401 when the kid isn't in Google's published certs", async () => {
       stubGoogleCerts(publicKeyPem());
-      const { requireFirebaseAuth } = await import("../../api/lib/firebase-auth.js");
+      const { requireFirebaseAuth } = await import("../../api/_lib/firebase-auth.js");
       const res = makeRes();
       const token = makeValidToken({ header: { kid: "unknown-kid" } });
       const result = await requireFirebaseAuth({ headers: { authorization: `Bearer ${token}` } }, res);
@@ -150,7 +150,7 @@ describe("api/lib/firebase-auth", () => {
 
     it("returns 401 when the token has expired", async () => {
       stubGoogleCerts(publicKeyPem());
-      const { requireFirebaseAuth } = await import("../../api/lib/firebase-auth.js");
+      const { requireFirebaseAuth } = await import("../../api/_lib/firebase-auth.js");
       const res = makeRes();
       const now = Math.floor(Date.now() / 1000);
       const token = makeValidToken({ payload: { exp: now - 10 } });
@@ -161,7 +161,7 @@ describe("api/lib/firebase-auth", () => {
 
     it("returns 401 when the audience doesn't match FIREBASE_PROJECT_ID", async () => {
       stubGoogleCerts(publicKeyPem());
-      const { requireFirebaseAuth } = await import("../../api/lib/firebase-auth.js");
+      const { requireFirebaseAuth } = await import("../../api/_lib/firebase-auth.js");
       const res = makeRes();
       const token = makeValidToken({ payload: { aud: "some-other-project" } });
       const result = await requireFirebaseAuth({ headers: { authorization: `Bearer ${token}` } }, res);
@@ -171,7 +171,7 @@ describe("api/lib/firebase-auth", () => {
 
     it("returns 401 when the issuer doesn't match", async () => {
       stubGoogleCerts(publicKeyPem());
-      const { requireFirebaseAuth } = await import("../../api/lib/firebase-auth.js");
+      const { requireFirebaseAuth } = await import("../../api/_lib/firebase-auth.js");
       const res = makeRes();
       const token = makeValidToken({ payload: { iss: "https://securetoken.google.com/wrong-project" } });
       const result = await requireFirebaseAuth({ headers: { authorization: `Bearer ${token}` } }, res);
@@ -181,7 +181,7 @@ describe("api/lib/firebase-auth", () => {
 
     it("returns true and attaches the decoded token as req.firebaseUser on success", async () => {
       stubGoogleCerts(publicKeyPem());
-      const { requireFirebaseAuth } = await import("../../api/lib/firebase-auth.js");
+      const { requireFirebaseAuth } = await import("../../api/_lib/firebase-auth.js");
       const res = makeRes();
       const token = makeValidToken();
       const req = { headers: { authorization: `Bearer ${token}` } };

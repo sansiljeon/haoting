@@ -1,11 +1,11 @@
-import { googleFetch, isGoogleConfigured, requireInternalToken } from "../lib/google-auth.js";
-import { requireFirebaseAuth } from "../lib/firebase-auth.js";
+import { googleFetch, isGoogleConfigured, requireInternalToken } from "../_lib/google-auth.js";
+import { requireFirebaseAuth } from "../_lib/firebase-auth.js";
 import {
   resolveCalendarIdForInstructor,
   resolveAttendeeEmailForInstructor,
   isDefaultCalendarId,
   listConfiguredCalendars,
-} from "../lib/calendar-config.js";
+} from "../_lib/calendar-config.js";
 
 const TIMEZONE = "Asia/Seoul";
 

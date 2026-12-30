@@ -1,11 +1,11 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../../api/lib/google-auth.js");
-vi.mock("../../api/lib/firebase-auth.js");
+vi.mock("../../api/_lib/google-auth.js");
+vi.mock("../../api/_lib/firebase-auth.js");
 
-import { googleFetch, isGoogleConfigured, requireInternalToken } from "../../api/lib/google-auth.js";
-import { requireFirebaseAuth } from "../../api/lib/firebase-auth.js";
+import { googleFetch, isGoogleConfigured, requireInternalToken } from "../../api/_lib/google-auth.js";
+import { requireFirebaseAuth } from "../../api/_lib/firebase-auth.js";
 import handler from "../../api/calendar/list-changes.js";
 
 function makeRes() {

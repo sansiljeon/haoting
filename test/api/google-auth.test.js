@@ -6,7 +6,7 @@ import {
   getServiceAccountClient,
   googleFetch,
   requireInternalToken,
-} from "../../api/lib/google-auth.js";
+} from "../../api/_lib/google-auth.js";
 
 const ORIGINAL_ENV = { ...process.env };
 
@@ -17,7 +17,7 @@ function resetEnv() {
   delete process.env.INTERNAL_API_TOKEN;
 }
 
-describe("api/lib/google-auth", () => {
+describe("api/_lib/google-auth", () => {
   beforeEach(() => {
     resetEnv();
   });

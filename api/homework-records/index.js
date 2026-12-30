@@ -1,5 +1,5 @@
-import { createListCreateHandler } from "../lib/record-route-handlers.js";
-import { listRecords, appendRecord } from "../lib/google-sheets-homework.js";
+import { createListCreateHandler } from "../_lib/record-route-handlers.js";
+import { listRecords, appendRecord } from "../_lib/google-sheets-homework.js";
 
 export default createListCreateHandler({
   store: { listRecords, appendRecord },
