@@ -995,31 +995,78 @@
   // Firestore 에 쓰기 직전 최신 상태 위에 다시 한 번 병합합니다 — 그래야 이 함수가
   // 네트워크 왕복을 기다리는 사이 사용자가 저장한 다른 변경(예: 휴강/취소 체크)을
   // 통째로 덮어써 버리는 일이 없습니다.
+  // 저장까지 끝났을 때만 true 를 돌려줍니다.
   async function applySessionRecordFieldSilently(studentId, sessionNumber, fieldPatch) {
-    if (!mergeSessionRecordFieldOntoLatest(studentId, sessionNumber, fieldPatch)) return;
+    if (!mergeSessionRecordFieldOntoLatest(studentId, sessionNumber, fieldPatch)) return false;
     try {
       const payload = mergeSessionRecordFieldOntoLatest(studentId, sessionNumber, fieldPatch);
-      if (!payload) return;
+      if (!payload) return false;
       await updateStudent(studentId, { sessionRecords: payload });
+      return true;
     } catch (err) {
       console.error("[calendar sync write-back]", err);
+      return false;
     }
   }
 
-  async function syncSessionCalendarEvent(studentId, sessionNumber, merged, previousCalendarEventId) {
+  async function requestCalendarEventDelete(calendarEventId, instructor) {
+    const res = await fetch("/api/calendar/sync-session", {
+      method: "DELETE",
+      headers: await internalApiHeaders(),
+      // 강사별 캘린더 매핑이 있으면 어느 캘린더에 만든 일정인지 알아야 하므로 강사도 보냅니다.
+      body: JSON.stringify({ calendarEventId, instructor }),
+    });
+    if (!res.ok) throw new Error(`delete failed ${res.status}`);
+  }
+
+  // 날짜·시작·종료 시간은 칸마다 따로 저장되므로 같은 회차의 동기화가 겹칠 수 있습니다.
+  // 겹치면 둘 다 옛 이벤트 id 를 들고 새 일정을 하나씩 만들어 중복이 생기므로, 회차별로
+  // 줄을 세워 앞의 동기화가 끝난 뒤 다음 것을 실행합니다.
+  const calendarSyncQueues = new Map();
+  // 새 일정으로 교체된 옛 이벤트 id → 새 이벤트 id. 줄에서 기다리는 동안 id 가 바뀐 경우에 씁니다.
+  const replacedCalendarEventIds = new Map();
+
+  function currentCalendarEventId(calendarEventId) {
+    let id = calendarEventId;
+    while (replacedCalendarEventIds.has(id)) id = replacedCalendarEventIds.get(id);
+    return id;
+  }
+
+  function syncSessionCalendarEvent(studentId, sessionNumber, merged, previousCalendarEventId) {
+    const key = `${studentId}:${sessionNumber}`;
+    const run = (calendarSyncQueues.get(key) || Promise.resolve()).then(() =>
+      runSessionCalendarSync(studentId, sessionNumber, merged, previousCalendarEventId)
+    );
+    const settled = run
+      .catch((err) => console.error("[calendar sync queue]", err))
+      .then(() => {
+        if (calendarSyncQueues.get(key) === settled) calendarSyncQueues.delete(key);
+      });
+    calendarSyncQueues.set(key, settled);
+    return settled;
+  }
+
+  async function runSessionCalendarSync(studentId, sessionNumber, merged, savedCalendarEventId) {
     const student = state.students.find((item) => item.id === studentId);
     if (!student) return;
+    const instructor = student.assignedInstructor || "미배정";
+    const latestRecord = normalizeSessionRecords(student.sessionRecords).find(
+      (item) => item.sessionNumber === sessionNumber
+    );
+    // 앞선 동기화가 방금 일정을 만들었거나 교체했다면 그 새 id 를 이어서 씁니다.
+    const previousCalendarEventId = currentCalendarEventId(
+      savedCalendarEventId || (latestRecord && latestRecord.calendarEventId) || ""
+    );
     const hasFullSchedule = merged.sessionDate && merged.startTime && merged.endTime;
 
     if (!hasFullSchedule) {
       if (!previousCalendarEventId) return;
       try {
-        const res = await fetch("/api/calendar/sync-session", {
-          method: "DELETE",
-          headers: await internalApiHeaders(),
-          body: JSON.stringify({ calendarEventId: previousCalendarEventId }),
-        });
-        if (!res.ok) throw new Error(`delete failed ${res.status}`);
+        await requestCalendarEventDelete(previousCalendarEventId, instructor);
+        // 교체 도중 회차가 비워져 옛 일정 정리를 건너뛴 경우까지 함께 지웁니다(이미 없으면 서버가 무시).
+        if (savedCalendarEventId && savedCalendarEventId !== previousCalendarEventId) {
+          await requestCalendarEventDelete(savedCalendarEventId, instructor);
+        }
       } catch (err) {
         console.error("[calendar delete]", err);
         showToast("구글 캘린더 동기화에 실패했습니다.");
@@ -1034,7 +1081,7 @@
         body: JSON.stringify({
           calendarEventId: previousCalendarEventId || undefined,
           studentName: student.name,
-          instructor: student.assignedInstructor || "미배정",
+          instructor,
           location: student.location || "",
           curriculum: student.curriculum || "",
           sessionNumber,
@@ -1047,7 +1094,21 @@
       const data = await res.json();
       if (data && data.skipped) return; // calendar sync not configured yet — nothing to store
       if (data && data.eventId && data.eventId !== previousCalendarEventId) {
-        await applySessionRecordFieldSilently(studentId, sessionNumber, { calendarEventId: data.eventId });
+        if (previousCalendarEventId) replacedCalendarEventIds.set(previousCalendarEventId, data.eventId);
+        const stored = await applySessionRecordFieldSilently(studentId, sessionNumber, {
+          calendarEventId: data.eventId,
+        });
+        // 담당 강사의 캘린더가 바뀌어 새 일정이 만들어졌으면 옛 캘린더의 일정을 지웁니다.
+        // 반드시 새 id 를 저장한 뒤에 지웁니다 — 회차가 아직 옛 id 를 가리킬 때 지우면
+        // 역방향 동기화가 "일정 취소"로 읽어 회차의 날짜·시간을 비워 버립니다.
+        if (previousCalendarEventId && stored) {
+          try {
+            await requestCalendarEventDelete(previousCalendarEventId, instructor);
+          } catch (err) {
+            console.error("[calendar old event cleanup]", err);
+            showToast("이전 캘린더 일정을 지우지 못했습니다. 구글 캘린더에서 직접 지워 주세요.");
+          }
+        }
       }
     } catch (err) {
       console.error("[calendar sync]", err);
@@ -1085,16 +1146,39 @@
     return { sessionDate: `${map.year}-${map.month}-${map.day}`, time: `${map.hour}:${map.minute}` };
   }
 
-  // 캘린더에 직접 넣는 일정은 이 형식을 반드시 지켜야 회차를 정확히 찾을 수 있습니다:
-  // "[강사명] 학생명 N회차" (예: "[박환희] 홍길동 3회차")
+  // 캘린더에 직접 넣는 표준 형식은 "[강사명] 학생명 N회차" (예: "[박환희] 홍길동 3회차")입니다.
+  // 강사 이름을 빠뜨린 "학생명 N회차" 제목도, 이벤트가 온 캘린더의 instructorHint 또는
+  // 학생 DB의 assignedInstructor 로 담당 강사를 맞춰 파싱해 줍니다.
   const CALENDAR_TITLE_PATTERN = /^\[(.*?)\]\s*(.+?)\s+(\d+)\s*회차\s*$/;
+  const CALENDAR_TITLE_WITHOUT_INSTRUCTOR_PATTERN = /^([^\[\]]+?)\s+(\d+)\s*회차\s*$/;
 
-  function parseCalendarEventTitle(summary) {
-    const match = CALENDAR_TITLE_PATTERN.exec(String(summary || "").trim());
-    if (!match) return null;
-    const sessionNumber = Number(match[3]);
+  function assignedInstructorFromStudentDb(studentName) {
+    const instructors = new Set();
+    state.students.forEach((student) => {
+      if ((student.name || "").trim() !== studentName) return;
+      const assigned = (student.assignedInstructor || "").trim();
+      if (assigned) instructors.add(assigned);
+    });
+    return instructors.size === 1 ? Array.from(instructors)[0] : "";
+  }
+
+  function parseCalendarEventTitle(summary, event) {
+    const text = String(summary || "").trim();
+    const match = CALENDAR_TITLE_PATTERN.exec(text);
+    if (match) {
+      const sessionNumber = Number(match[3]);
+      if (!Number.isInteger(sessionNumber) || sessionNumber <= 0) return null;
+      return { instructor: match[1].trim(), studentName: match[2].trim(), sessionNumber, instructorInferred: false };
+    }
+
+    const bareMatch = CALENDAR_TITLE_WITHOUT_INSTRUCTOR_PATTERN.exec(text);
+    if (!bareMatch) return null;
+    const sessionNumber = Number(bareMatch[2]);
     if (!Number.isInteger(sessionNumber) || sessionNumber <= 0) return null;
-    return { instructor: match[1].trim(), studentName: match[2].trim(), sessionNumber };
+    const studentName = bareMatch[1].trim();
+    const hint = String((event && event.instructorHint) || "").trim();
+    const instructor = hint || assignedInstructorFromStudentDb(studentName);
+    return { instructor, studentName, sessionNumber, instructorInferred: true };
   }
 
   function addCalendarSyncFailure(event, reason) {
@@ -1198,17 +1282,24 @@
   }
 
   // 캘린더에서 직접 만든(사이트를 거치지 않은) 새 일정을 제목으로 학생·회차에 매칭합니다.
-  // "[강사] 학생명 N회차" 형식을 정확히 지키고, 이름이 일치하는 학생이 한 명뿐이며,
-  // N회차가 등록 회차 범위 안에 있고 다른 이벤트와 충돌하지 않을 때만 반영합니다 —
-  // 애매하거나 형식이 어긋나면 추측하지 않고 실패 목록에 남깁니다.
+  // "[강사] 학생명 N회차"(또는 강사를 추정할 수 있는 "학생명 N회차") 형식을 따르고, 이름이
+  // 일치하는 학생이 한 명뿐이며, N회차가 등록 회차 범위 안에 있고 다른 이벤트와 충돌하지
+  // 않을 때만 반영합니다 — 애매하거나 형식이 어긋나면 추측하지 않고 실패 목록에 남깁니다.
   function tryImportCalendarEventAsNewSession(event) {
-    const parsed = parseCalendarEventTitle(event.summary);
+    const parsed = parseCalendarEventTitle(event.summary, event);
     if (!parsed) {
-      addCalendarSyncFailure(event, '제목 형식이 올바르지 않습니다. 예: "[강사명] 학생명 3회차"');
+      addCalendarSyncFailure(event, '제목 형식이 올바르지 않습니다. 예: "[강사명] 학생명 3회차" 또는 "학생명 3회차"');
       return Promise.resolve();
     }
 
-    const candidates = state.students.filter((item) => (item.name || "").trim() === parsed.studentName);
+    let candidates = state.students.filter((item) => (item.name || "").trim() === parsed.studentName);
+    // 제목에 강사가 없는 형식에서 강사를 추정했고 동명이인이 있으면, 그 강사가 맡은 학생으로 좁혀 봅니다.
+    if (parsed.instructorInferred && parsed.instructor && candidates.length > 1) {
+      const narrowed = candidates.filter(
+        (item) => (item.assignedInstructor || "").trim() === parsed.instructor
+      );
+      if (narrowed.length === 1) candidates = narrowed;
+    }
     if (candidates.length === 0) {
       addCalendarSyncFailure(event, `'${parsed.studentName}' 학생을 찾을 수 없습니다.`);
       return Promise.resolve();
@@ -4541,7 +4632,7 @@
                   state.calendarSyncFailuresExpanded
                     ? `
                 <p class="mt-1 text-xs text-amber-700">
-                  제목 형식(예: "[강사명] 학생명 3회차")을 확인하거나, 사이트에서 직접 회차를 입력해 주세요.
+                  제목 형식(예: "[강사명] 학생명 3회차" 또는 "학생명 3회차")을 확인하거나, 사이트에서 직접 회차를 입력해 주세요.
                 </p>
                 <ul class="mt-2 space-y-1 text-xs text-amber-800">
                   ${state.calendarSyncFailures

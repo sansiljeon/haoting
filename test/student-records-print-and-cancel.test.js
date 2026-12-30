@@ -79,6 +79,11 @@ async function bootApp({ students } = {}) {
   };
   w.eval(appJs);
   await sleep(50);
+  // 첫 테스트에서 jsdom 타이머가 늦게 돌아 초기 학생 목록 렌더가 50ms 를 넘길 때가 있어
+  // (CI 에서도 같은 실패가 있었다) 학생 행이 나타날 때까지 조금 더 기다립니다.
+  for (let i = 0; i < 30 && !w.document.querySelector('.student-row'); i += 1) {
+    await sleep(20);
+  }
   return { w, d: w.document, updates };
 }
 

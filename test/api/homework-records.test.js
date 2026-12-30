@@ -1,13 +1,13 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../../api/lib/google-auth.js");
-vi.mock("../../api/lib/firebase-auth.js");
-vi.mock("../../api/lib/google-sheets-homework.js");
+vi.mock("../../api/_lib/google-auth.js");
+vi.mock("../../api/_lib/firebase-auth.js");
+vi.mock("../../api/_lib/google-sheets-homework.js");
 
-import { isGoogleConfigured, requireInternalToken } from "../../api/lib/google-auth.js";
-import { requireFirebaseAuth } from "../../api/lib/firebase-auth.js";
-import { listRecords, appendRecord, updateRecordById, deleteById } from "../../api/lib/google-sheets-homework.js";
+import { isGoogleConfigured, requireInternalToken } from "../../api/_lib/google-auth.js";
+import { requireFirebaseAuth } from "../../api/_lib/firebase-auth.js";
+import { listRecords, appendRecord, updateRecordById, deleteById } from "../../api/_lib/google-sheets-homework.js";
 import listCreateHandler from "../../api/homework-records/index.js";
 import itemHandler from "../../api/homework-records/[id].js";
 

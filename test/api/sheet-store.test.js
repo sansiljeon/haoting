@@ -1,10 +1,10 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../../api/lib/google-auth.js");
+vi.mock("../../api/_lib/google-auth.js");
 
-import { googleFetch } from "../../api/lib/google-auth.js";
-import { createSheetStore, columnLetter } from "../../api/lib/sheet-store.js";
+import { googleFetch } from "../../api/_lib/google-auth.js";
+import { createSheetStore, columnLetter } from "../../api/_lib/sheet-store.js";
 
 const ORIGINAL_ENV = { ...process.env };
 

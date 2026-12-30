@@ -1,11 +1,11 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../../api/lib/google-auth.js");
-vi.mock("../../api/lib/firebase-auth.js");
+vi.mock("../../api/_lib/google-auth.js");
+vi.mock("../../api/_lib/firebase-auth.js");
 
-import { googleFetch, isGoogleConfigured, requireInternalToken } from "../../api/lib/google-auth.js";
-import { requireFirebaseAuth } from "../../api/lib/firebase-auth.js";
+import { googleFetch, isGoogleConfigured, requireInternalToken } from "../../api/_lib/google-auth.js";
+import { requireFirebaseAuth } from "../../api/_lib/firebase-auth.js";
 import handler from "../../api/calendar/list-changes.js";
 
 function makeRes() {
@@ -26,6 +26,8 @@ const ORIGINAL_ENV = { ...process.env };
 describe("api/calendar/list-changes", () => {
   beforeEach(() => {
     process.env = { ...ORIGINAL_ENV, GOOGLE_CALENDAR_ID: "shared-calendar@group.calendar.google.com" };
+    delete process.env.INSTRUCTOR_CALENDAR_MAP;
+    delete process.env.INSTRUCTOR_ATTENDEE_MAP;
     vi.mocked(googleFetch).mockReset();
     vi.mocked(isGoogleConfigured).mockReset().mockReturnValue(true);
     vi.mocked(requireFirebaseAuth).mockReset().mockResolvedValue(true);
@@ -132,8 +134,20 @@ describe("api/calendar/list-changes", () => {
         summary: "[박환희] 홍길동 3회차",
         start: { dateTime: "2026-09-10T19:00:00+09:00" },
         end: { dateTime: "2026-09-10T20:00:00+09:00" },
+        calendarId: "shared-calendar@group.calendar.google.com",
+        creatorEmail: "",
+        instructorHint: "",
       },
-      { id: "evt-2", status: "cancelled", summary: "", start: null, end: null },
+      {
+        id: "evt-2",
+        status: "cancelled",
+        summary: "",
+        start: null,
+        end: null,
+        calendarId: "shared-calendar@group.calendar.google.com",
+        creatorEmail: "",
+        instructorHint: "",
+      },
     ]);
     expect(typeof res.body.syncedAt).toBe("string");
     const calledUrl = vi.mocked(googleFetch).mock.calls[0][0];
@@ -208,5 +222,207 @@ describe("api/calendar/list-changes", () => {
     await handler({ method: "GET", headers: {}, query: {} }, res);
     expect(res.statusCode).toBe(502);
     expect(googleFetch).toHaveBeenCalledTimes(1);
+  });
+
+  describe("instructor calendar mapping", () => {
+    const SHARED = "shared-calendar@group.calendar.google.com";
+    const KIM_CALENDAR = "kim@example.com";
+
+    it("queries the shared calendar and each mapped calendar, tagging calendarId/creatorEmail/instructorHint", async () => {
+      process.env.INSTRUCTOR_CALENDAR_MAP = JSON.stringify({ 김정화: KIM_CALENDAR });
+      process.env.INSTRUCTOR_ATTENDEE_MAP = JSON.stringify({ 김정화: "k9j6h82@gmail.com" });
+      vi.mocked(googleFetch).mockImplementation(async (url) => {
+        if (String(url).includes(encodeURIComponent(KIM_CALENDAR))) {
+          return {
+            items: [
+              {
+                id: "evt-kim-cal",
+                status: "confirmed",
+                summary: "김민서 2회차",
+                creator: { email: KIM_CALENDAR },
+              },
+            ],
+          };
+        }
+        return {
+          items: [
+            {
+              id: "evt-shared-by-kim",
+              status: "confirmed",
+              summary: "[김정화] 홍길동 3회차",
+              creator: { email: "K9J6H82@gmail.com" },
+            },
+            {
+              id: "evt-other",
+              status: "confirmed",
+              summary: "[박환희] 이영희 1회차",
+              creator: { email: "someone@example.com" },
+            },
+          ],
+        };
+      });
+      const res = makeRes();
+      await handler({ method: "GET", headers: {}, query: {} }, res);
+
+      expect(res.statusCode).toBe(200);
+      expect(googleFetch).toHaveBeenCalledTimes(2);
+      const calledUrls = vi.mocked(googleFetch).mock.calls.map((call) => call[0]);
+      expect(calledUrls.some((url) => url.includes(`/calendars/${encodeURIComponent(SHARED)}/events`))).toBe(true);
+      expect(calledUrls.some((url) => url.includes(`/calendars/${encodeURIComponent(KIM_CALENDAR)}/events`))).toBe(true);
+
+      const byId = Object.fromEntries(res.body.events.map((event) => [event.id, event]));
+      expect(byId["evt-shared-by-kim"]).toMatchObject({
+        calendarId: SHARED,
+        creatorEmail: "K9J6H82@gmail.com",
+        instructorHint: "김정화",
+      });
+      expect(byId["evt-kim-cal"]).toMatchObject({
+        calendarId: KIM_CALENDAR,
+        creatorEmail: KIM_CALENDAR,
+        instructorHint: "김정화",
+      });
+      expect(byId["evt-other"]).toMatchObject({
+        calendarId: SHARED,
+        creatorEmail: "someone@example.com",
+        instructorHint: "",
+      });
+    });
+
+    it("queries a shared calendar only once even if several instructors map to the same calendar id", async () => {
+      process.env.INSTRUCTOR_CALENDAR_MAP = JSON.stringify({
+        김정화: KIM_CALENDAR,
+        박환희: KIM_CALENDAR,
+      });
+      vi.mocked(googleFetch).mockResolvedValue({ items: [] });
+      const res = makeRes();
+      await handler({ method: "GET", headers: {}, query: {} }, res);
+      expect(res.statusCode).toBe(200);
+      expect(googleFetch).toHaveBeenCalledTimes(2); // shared + kim@example.com once
+    });
+
+    it("drops duplicate event ids merged from another calendar, keeping the first (shared calendar) copy", async () => {
+      process.env.INSTRUCTOR_CALENDAR_MAP = JSON.stringify({ 김정화: KIM_CALENDAR });
+      vi.mocked(googleFetch).mockImplementation(async (url) => {
+        if (String(url).includes(encodeURIComponent(KIM_CALENDAR))) {
+          return {
+            items: [
+              { id: "dup-id", status: "confirmed", summary: "dup", creator: { email: KIM_CALENDAR } },
+              { id: "kim-only", status: "confirmed", summary: "kim only" },
+            ],
+          };
+        }
+        return { items: [{ id: "dup-id", status: "confirmed", summary: "dup" }] };
+      });
+      const res = makeRes();
+      await handler({ method: "GET", headers: {}, query: {} }, res);
+      expect(res.statusCode).toBe(200);
+      expect(res.body.events.map((event) => event.id)).toEqual(["dup-id", "kim-only"]);
+      expect(res.body.events[0].calendarId).toBe(SHARED);
+    });
+
+    it("still returns the shared calendar's events (with a warning) when a mapped calendar fails with 403/500", async () => {
+      process.env.INSTRUCTOR_CALENDAR_MAP = JSON.stringify({ 김정화: KIM_CALENDAR });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        vi.mocked(googleFetch).mockImplementation(async (url) => {
+          if (String(url).includes(encodeURIComponent(KIM_CALENDAR))) {
+            throw Object.assign(new Error("forbidden"), { status: 403 });
+          }
+          return { items: [{ id: "evt-shared", status: "confirmed", summary: "shared" }] };
+        });
+        const res = makeRes();
+        await handler({ method: "GET", headers: {}, query: {} }, res);
+        expect(res.statusCode).toBe(200);
+        expect(res.body.events.map((event) => event.id)).toEqual(["evt-shared"]);
+        expect(warn).toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it("retries the 410 lookback fallback for a mapped calendar, then skips it with a warning", async () => {
+      process.env.INSTRUCTOR_CALENDAR_MAP = JSON.stringify({ 김정화: KIM_CALENDAR });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        vi.mocked(googleFetch).mockImplementation(async (url) => {
+          if (String(url).includes(encodeURIComponent(KIM_CALENDAR))) {
+            throw Object.assign(new Error("Google API 410: updatedMinTooLongAgo"), { status: 410 });
+          }
+          return { items: [{ id: "evt-shared", status: "confirmed" }] };
+        });
+        const res = makeRes();
+        await handler({ method: "GET", headers: {}, query: {} }, res);
+        expect(res.statusCode).toBe(200);
+        expect(res.body.events.map((event) => event.id)).toEqual(["evt-shared"]);
+        // 1 shared call + 4 fallback windows for the mapped calendar
+        expect(googleFetch).toHaveBeenCalledTimes(5);
+        expect(warn).toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it("works with only INSTRUCTOR_CALENDAR_MAP and no GOOGLE_CALENDAR_ID", async () => {
+      delete process.env.GOOGLE_CALENDAR_ID;
+      process.env.INSTRUCTOR_CALENDAR_MAP = JSON.stringify({ 김정화: KIM_CALENDAR });
+      vi.mocked(googleFetch).mockResolvedValue({
+        items: [{ id: "evt-kim", status: "confirmed", summary: "김민서 2회차" }],
+      });
+      const res = makeRes();
+      await handler({ method: "GET", headers: {}, query: {} }, res);
+      expect(res.statusCode).toBe(200);
+      expect(res.body.events).toEqual([
+        {
+          id: "evt-kim",
+          status: "confirmed",
+          summary: "김민서 2회차",
+          start: null,
+          end: null,
+          calendarId: KIM_CALENDAR,
+          creatorEmail: "",
+          instructorHint: "김정화",
+        },
+      ]);
+    });
+
+    it("responds 502 when the only configured mapped calendar fails", async () => {
+      delete process.env.GOOGLE_CALENDAR_ID;
+      process.env.INSTRUCTOR_CALENDAR_MAP = JSON.stringify({ 김정화: KIM_CALENDAR });
+      vi.mocked(googleFetch).mockRejectedValue(Object.assign(new Error("boom"), { status: 500 }));
+      const res = makeRes();
+      await handler({ method: "GET", headers: {}, query: {} }, res);
+      expect(res.statusCode).toBe(502);
+    });
+
+    it("ignores malformed INSTRUCTOR_CALENDAR_MAP JSON and still reads GOOGLE_CALENDAR_ID", async () => {
+      process.env.INSTRUCTOR_CALENDAR_MAP = "[not-json";
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        vi.mocked(googleFetch).mockResolvedValue({ items: [{ id: "evt-shared", status: "confirmed" }] });
+        const res = makeRes();
+        await handler({ method: "GET", headers: {}, query: {} }, res);
+        expect(res.statusCode).toBe(200);
+        expect(googleFetch).toHaveBeenCalledTimes(1);
+        expect(res.body.events.map((event) => event.id)).toEqual(["evt-shared"]);
+        expect(warn).toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it("ignores a non-object INSTRUCTOR_CALENDAR_MAP JSON value", async () => {
+      process.env.INSTRUCTOR_CALENDAR_MAP = JSON.stringify(["kim@example.com"]);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        vi.mocked(googleFetch).mockResolvedValue({ items: [] });
+        const res = makeRes();
+        await handler({ method: "GET", headers: {}, query: {} }, res);
+        expect(res.statusCode).toBe(200);
+        expect(googleFetch).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+    });
   });
 });
